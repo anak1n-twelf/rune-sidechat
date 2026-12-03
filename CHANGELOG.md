@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 - 2026-12-03
+
+- **Subagents are named.** A session opened from Task graph has no side chat metadata, so its tab now takes the
+  session's own title instead of the generic "Side chat".
+
 ## 0.3.0 - 2026-12-03
 
 First public release.

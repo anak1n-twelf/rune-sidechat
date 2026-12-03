@@ -691,9 +691,13 @@ return plugin.defineWindow(function(ctx)
 			local entries = {}
 			for position, id in open do
 				local meta = metaFor(id)
+				-- Taskgraph opens a subagent here: it has no side chat metadata, so its own title
+				-- names the tab instead of the generic "Side chat".
+				local info = infoFor(id)
 				table.insert(entries, {
 					id = id,
 					meta = meta,
+					infoTitle = if type(info) == "table" and type(info.title) == "string" then info.title else "",
 					created = if meta then meta.created else math.huge,
 					position = position,
 				})
@@ -714,6 +718,8 @@ return plugin.defineWindow(function(ctx)
 				local title
 				if entry.meta and entry.meta.asked then
 					title = model.preview(entry.meta.asked, 26)
+				elseif not entry.meta and entry.infoTitle ~= "" then
+					title = model.preview(entry.infoTitle, 26)
 				elseif rank[entry.id] > 1 then
 					title = t("tab.numbered", { n = rank[entry.id] })
 				else

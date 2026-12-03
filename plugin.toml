@@ -1,5 +1,5 @@
 id = "sidechat"
 name = "Side chat"
-version = "0.3.0"
+version = "0.3.1"
 contract = "1.13"
 description = "Fork the current session into a side chat drawn as a session page: the timeline, Add, the agent and model pickers and Send/Stop, beside the thread it came from."

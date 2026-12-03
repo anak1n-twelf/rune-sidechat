@@ -768,9 +768,13 @@ module.exports = plugin.defineWindow((ctx) => {
 			for (let i0 = 0; i0 < ids.length; i0++) {
 				const id = ids[i0];
 				const meta = metaFor(id);
+				// Taskgraph opens a subagent here: it has no side chat metadata, so its own title
+				// names the tab instead of the generic "Side chat".
+				const info = infoFor(id)[0];
 				entries.push({
 					id,
 					meta,
+					infoTitle: info && typeof info.title === "string" ? info.title : "",
 					created: meta ? meta.created : Infinity,
 					position: i0 + 1,
 				});
@@ -791,6 +795,8 @@ module.exports = plugin.defineWindow((ctx) => {
 				let title;
 				if (entry.meta && entry.meta.asked) {
 					title = model.preview(entry.meta.asked, 26);
+				} else if (!entry.meta && entry.infoTitle) {
+					title = model.preview(entry.infoTitle, 26);
 				} else if (rank[entry.id] > 1) {
 					title = t("tab.numbered", { n: rank[entry.id] });
 				} else {
