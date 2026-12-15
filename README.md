@@ -16,7 +16,7 @@
 2. Open **Settings › Extensions › Plugins** and enable **Side chat**.
 3. Reload the app if the tab does not appear.
 
-Requires OpenCode Rune 1.13 or later. The plugin ships the `.js` modules that Rune dev-1391 and later load, next to the `.luau` tree that older builds load; each build picks its own language.
+Requires OpenCode Rune 1.13 or later. The plugin ships the `.js` modules that Rune dev-1391 and later load. The `.luau` tree was removed on 2026-12-08.
 
 ## Privacy
 

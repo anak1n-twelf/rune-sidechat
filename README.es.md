@@ -16,7 +16,7 @@
 2. Abre **Settings › Extensions › Plugins** y activa **Side chat**.
 3. Recarga la app si la pestaña no aparece.
 
-Requiere OpenCode Rune 1.13 o superior. El plugin trae los módulos `.js` que cargan Rune dev-1391 y posteriores, junto al árbol `.luau` que cargan las versiones anteriores; cada build elige su lenguaje.
+Requiere OpenCode Rune 1.13 o superior. El plugin trae los módulos `.js` que cargan Rune dev-1391 y posteriores. El árbol `.luau` se retiró el 2026-12-08.
 
 ## Privacidad
 
