@@ -9,7 +9,7 @@
 #>
 param(
   [string[]]$Only,
-  [int]$Seconds = 12,
+  [int]$Seconds = 30,
   [switch]$Keep,
   [string]$Exe = "$env:LOCALAPPDATA/Programs/OpenCode Rune/opencode-desktop.exe",
   [string]$Root = "$env:TEMP\rune-plugin-check"
@@ -30,7 +30,7 @@ New-Item -ItemType Directory -Force "$Root\dirs" | Out-Null
 $log = Join-Path $Root 'rune.log'
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $exe
-$psi.Arguments = "--plugin-dir `"$dir`" --plugins-eager"
+$psi.Arguments = "--plugin-dir `"$dir`" --plugins-eager --plugin-index"
 $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
@@ -49,5 +49,5 @@ Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.Executa
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 $text = $out.Result + "`n" + $err.Result
 Set-Content -Path $log -Value $text -Encoding utf8
-$text -split "`n" | Where-Object { $_ -match 'plugin|luau|error|panic|warn' } | ForEach-Object { $_.TrimEnd() }
+$text -split "`n" | Where-Object { $_ -match 'plugin|error|panic|warn' } | ForEach-Object { $_.TrimEnd() }
 "--- full log: $log"
