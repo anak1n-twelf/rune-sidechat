@@ -10,12 +10,16 @@
 
 const ui = require("@opencode/ui");
 const model = require("./model");
+const question = require("./question");
+const answers = require("./answers");
 
 /**
  * Window-local state per side chat, by fork session id. Owned by init.js.
  * @typedef {{
- *   id: string, version: number, infoVersion: number, busy?: boolean, sending: boolean, due: number,
- *   completed: number, archiveScheduled?: boolean, scheduled: boolean, info: any, messages?: any[], meta?: any,
+ *   id: string, server: string, draft?: string, asks: number, askers: Record<string, boolean>, seen: number,
+ *   infoVersion: number, busy?: boolean, sending: boolean, due: number, completed: number,
+ *   archiveScheduled?: boolean, scheduled: boolean, reading?: boolean, again?: boolean, failed?: string,
+ *   older?: string, readingOlder?: boolean, answered?: Record<string, boolean>, info: any, messages?: any[], meta?: any,
  *   editor?: any, expanded: Record<string, boolean>, paths: {name: string, mime: string, path: string}[],
  *   copied: { question?: string, answer?: string },
  * }} Chat
@@ -32,11 +36,14 @@ const DOCK_SIDE = 12;
 // The timeline's rhythm (rhythm.rs): around what the user did, between the agent's words and its
 // activity, and between two rows of one kind.
 const GAP_L = 32;
+const GAP_PROMPT = 4;
 const GAP_M = 20;
 const GAP_S = 16;
 // min(82%, 64ch) at 14 pt (style.rs BUBBLE_MAX).
 const BUBBLE_MAX = 570.5;
 const COPIED_SECONDS = 2;
+// Under this width the model's button keeps its room for the model's name and leaves the provider out.
+const PROVIDER_FROM = 560;
 
 // Shared styles, frozen so the host decodes them once.
 const ROOT = Object.freeze({ w: "full", h: "full", grow: 1, fill: "bg-base" });
@@ -55,7 +62,6 @@ const CARD = Object.freeze({
 	w: "full",
 	maxW: DOCK_W,
 	minH: 88,
-	fill: "surface-1",
 	radius: 10,
 	shadow: "raised",
 	// The effort's "Default" shows only under the pointer, as the session composer's does.
@@ -74,7 +80,7 @@ const BUBBLE = Object.freeze({
 const BUBBLE_TEXT = Object.freeze({
 	size: 14,
 	lineHeight: 21,
-	color: "text-base",
+	color: "text-strong",
 	wrap: true,
 	selectable: true,
 	dir: "auto",
@@ -95,6 +101,8 @@ const ANSWER_FOOTER = Object.freeze({
 	align: "center",
 	revealOnHover: true,
 });
+// What the user closed or stopped: said, not alarmed about.
+const QUIET = Object.freeze({ size: 12, lineHeight: 18, color: "text-muted" });
 const TRIGGER = Object.freeze({
 	w: "full",
 	h: 28,
@@ -155,6 +163,7 @@ const GHOST_TEXT = Object.freeze({
 	shrink: true,
 	minW: 0,
 });
+const MODEL_TEXT = Object.freeze({ ...GHOST_TEXT, color: "text-strong" });
 // The model's provider, quieter than the name (`pickers/view.rs` model_trigger, `text-faint`).
 const PROVIDER_TEXT = Object.freeze({
 	size: 13,
@@ -187,6 +196,8 @@ const ADD = Object.freeze({
 	hover: "surface-hover",
 	press: "surface-press",
 });
+// Send stays a solid square while the prompt is empty, only fainter, as the session composer's.
+const SEND = Object.freeze({ role: "button", w: 28, h: 28, radius: 6, center: true, fill: "text-strong" });
 // An attachment's card (`attachment-card.css`): 160 wide, 8 in, its name over its type 6 apart, on the hover
 // overlay behind a 0.5 hairline (`composer/attachments.rs` `card`). The Luau `p` is `pad` in the JS typings.
 const CHIP = Object.freeze({
@@ -227,6 +238,15 @@ const CHIPS = Object.freeze({ w: "full", px: 8, pt: 8, pb: 4, gap: 8, scrollX: t
 
 const M = {};
 
+// What a row of tools draws: how many there are and where each stands.
+function toolsVersion(parts) {
+	let version = "";
+	for (const part of parts) {
+		version += `${isTable(part.state) ? part.state.status : ""},${isTable(part.state) && isTable(part.state.input) ? 1 : 0};`;
+	}
+	return version;
+}
+
 // The newest reply is still streaming: an assistant message after the last question, not completed yet.
 function lastAssistantOpen(all) {
 	for (let index = all.length - 1; index >= 0; index--) {
@@ -240,6 +260,37 @@ function lastAssistantOpen(all) {
 	return false;
 }
 
+/**
+ * A chat's field. Enter sends and Shift+Enter writes a line, as in the session composer: a field of several lines
+ * would keep Enter, so it hands the key over (`keys` in the composer) and it is sent from here.
+ */
+function newEditor(state, api) {
+	const editor = api.ctx.CreateEditor("");
+	// After a plugin reload the host hands back the n-th field with its words, and chats open in another order: they
+	// would be another chat's.
+	if (editor.Text() !== "") {
+		editor.SetText("");
+	}
+	let empty = true;
+	// Redraw only when the field turns empty or not: the send button's state follows it.
+	editor.Changed.Connect((text) => {
+		const now = model.trim(text) === "";
+		if (now !== empty) {
+			empty = now;
+			api.changed.Fire();
+		}
+	});
+	editor.KeyPressed.Connect(async (key) => {
+		if (key === "Enter") {
+			await api.send(state.id);
+		} else if (key === "Shift+Enter") {
+			editor.Insert("\n");
+		}
+	});
+	return editor;
+}
+M.newEditor = newEditor;
+
 function joinNonEmpty(parts, separator) {
 	const out = [];
 	for (const part of parts) {
@@ -251,15 +302,25 @@ function joinNonEmpty(parts, separator) {
 }
 
 /**
- * api: { ctx, t, changed, chatFor, infoFor, metaFor, messagesFor, permissionsFor, send, stop, reply, start,
- *        attach, detach, pickAgent, pickModel, pickEffort, variantsFor }
- * Returns the panel render function (view, props) => UiNode.
+ * api: { ctx, t, changed, chatFor, infoFor, metaFor, messagesFor, permissionsFor, formsFor, answerForm, dismissForm,
+ *        loadOlder, retry, send, stop, reply, start, attach, detach, pickAgent, pickModel, pickEffort, variantsFor }
+ * Returns the render function (view, props) => UiNode: a side chat's tab, and the second chat's column.
  */
 function create(api) {
 	const t = api.t;
 	const i18n = api.ctx.GetService("I18n");
 	const models = api.ctx.GetService("Models");
 	const system = api.ctx.GetService("System");
+	const theme = api.ctx.GetService("Theme");
+
+	const questions = question.create({
+		ctx: api.ctx,
+		t,
+		changed: api.changed,
+		answer: api.answerForm,
+		dismiss: api.dismissForm,
+		openUrl: (url) => system.OpenExternal(url),
+	});
 
 	// Each mark's press, so a press again restarts its time.
 	const presses = {};
@@ -333,7 +394,7 @@ function create(api) {
 
 	// The model's button, as the session composer's (`pickers/view.rs` model_trigger): the provider
 	// in text-faint, a slash, then the name. One string would paint the slash the same as the name.
-	function modelLabel(ref) {
+	function modelLabel(ref, width) {
 		if (!isTable(ref) || typeof ref.id !== "string" || ref.id === "") {
 			return ui.text(t("model.unknown"), GHOST_TEXT);
 		}
@@ -342,13 +403,13 @@ function create(api) {
 		const name = info.modelName ?? ref.id;
 		const provider =
 			typeof info.providerName === "string" && info.providerName !== "" ? info.providerName : undefined;
-		if (!provider) {
-			return ui.text(name, GHOST_TEXT);
+		if (!provider || width < PROVIDER_FROM) {
+			return ui.text(name, MODEL_TEXT);
 		}
 		return ui.row({ key: "model-label", gap: 0, shrink: true, minW: 0, align: "center" }, [
 			ui.text(provider, PROVIDER_TEXT),
 			ui.text("/", SLASH_TEXT),
-			ui.text(name, GHOST_TEXT),
+			ui.text(name, MODEL_TEXT),
 		]);
 	}
 
@@ -369,6 +430,20 @@ function create(api) {
 			return capitalize(info.agent);
 		}
 		return capitalize("build");
+	}
+
+	// The model the next message goes to: the session's, else the one that wrote its newest reply.
+	function modelOf(state, info) {
+		if (isTable(info) && isTable(info.model)) {
+			return info.model;
+		}
+		const all = state.messages ?? [];
+		for (let index = all.length - 1; index >= 0; index--) {
+			if (all[index].type === "assistant" && isTable(all[index].model)) {
+				return all[index].model;
+			}
+		}
+		return undefined;
 	}
 
 	function effortName(info) {
@@ -409,31 +484,17 @@ function create(api) {
 		);
 	}
 
-	// The composer's field. Editors are host-owned; make one per side chat the first time its tab draws.
+	// The composer's field. Editors are host-owned; make one per chat the first time it draws.
 	function editorFor(state) {
-		const existing = state.editor;
-		if (existing) {
-			return existing;
+		if (!state.editor) {
+			state.editor = newEditor(state, api);
 		}
-		const editor = api.ctx.CreateEditor("");
-		state.editor = editor;
-		let empty = true;
-		// Redraw only when the field turns empty or not: the send button's state follows it.
-		editor.Changed.Connect((text) => {
-			const now = model.trim(text) === "";
-			if (now !== empty) {
-				empty = now;
-				api.changed.Fire();
-			}
-		});
-		// Enter writes a line and Mod+Enter sends, as the session composer's field does (`multiline`): the
-		// field's `onSubmit` is the composer's `submit_or_stop`.
-		return editor;
+		return state.editor;
 	}
 
-	function toggle(view, state, key) {
+	function toggle(state, key, expanded) {
 		return () => {
-			state.expanded[key] = !state.expanded[key];
+			state.expanded[key] = !expanded;
 			api.changed.Fire();
 		};
 	}
@@ -449,6 +510,12 @@ function create(api) {
 			return t("unit.command", { count: row.parts.length });
 		} else if (row.tool === "edit") {
 			return t("unit.edit", { count: row.parts.length });
+		} else if (row.tool === "question") {
+			let count = 0;
+			for (const part of row.parts) {
+				count += model.questionsOf(part).length;
+			}
+			return t("unit.question", { count });
 		}
 		return t("unit.tool", { count: row.parts.length });
 	}
@@ -464,7 +531,11 @@ function create(api) {
 			// The column's own 16 pt top is the room over the first row (style.rs timeline_top).
 			return 0;
 		}
-		if (kind === "user" || previous === "user") {
+		if (previous === "user") {
+			// The prompt's own footer, shown under the pointer, already takes most of the room.
+			return GAP_PROMPT;
+		}
+		if (kind === "user") {
 			return GAP_L;
 		}
 		if (previous === "text" && (kind === "reasoning" || kind === "tools" || kind === "note")) {
@@ -494,7 +565,8 @@ function create(api) {
 		return ui.col(PROMPT, { pt: gap }, [
 			ui.row({ w: "full" }, [
 				ui.spacer(),
-				ui.row(BUBBLE, { key: "bubble", maxW: bubbleMax(width) }, [ui.text(row.text, BUBBLE_TEXT)]),
+				// A column, not a row: a row gives the text its one-line width, and at the bubble's widest it ran out.
+				ui.col(BUBBLE, { key: "bubble", maxW: bubbleMax(width) }, [ui.text(row.text, BUBBLE_TEXT)]),
 			]),
 			ui.row(PROMPT_FOOTER, [ui.spacer(), ui.row({ minW: 0, shrink: true, gap: 8, align: "center" }, footer)]),
 		]);
@@ -517,7 +589,7 @@ function create(api) {
 				selectable: true,
 				streaming,
 			}),
-			ui.row(ANSWER_FOOTER, [ui.box({ ml: -2 }, footer)]),
+			ui.row(ANSWER_FOOTER, [ui.row({ ml: -5, gap: 4, align: "center", shrink: true, minW: 0 }, footer)]),
 		]);
 	}
 
@@ -532,7 +604,7 @@ function create(api) {
 		const label = row.active
 			? ui.shimmer(t("timeline.thinking"), ROW_LABEL)
 			: ui.text(t("timeline.thought", { seconds: row.seconds ?? 1 }), ROW_LABEL);
-		const children = [ui.row(TRIGGER, { key: "trigger", onPress: toggle(view, state, row.key) }, [label, arrow(expanded)])];
+		const children = [ui.row(TRIGGER, { key: "trigger", onPress: toggle(state, row.key, expanded) }, [label, arrow(expanded)])];
 		if (expanded && model.trim(row.text) !== "") {
 			children.push(
 				ui.col(DETAIL, [
@@ -544,7 +616,8 @@ function create(api) {
 	}
 
 	function toolsRow(view, state, row, gap) {
-		const expanded = state.expanded[row.key] === true;
+		// What was asked and answered shows until it is folded, as on the session page.
+		const expanded = state.expanded[row.key] ?? row.tool === "question";
 		const verb = t(`timeline.${row.tool}.${row.active ? "active" : "done"}`);
 		const summary = toolSummary(row);
 		let failed = false;
@@ -558,11 +631,28 @@ function create(api) {
 			head.push(ui.text(t("tool.error"), { size: 12, lineHeight: 16, color: "status-danger" }));
 		}
 		head.push(arrow(expanded));
-		const children = [ui.row(TRIGGER, { key: "trigger", onPress: toggle(view, state, row.key) }, head)];
+		const children = [ui.row(TRIGGER, { key: "trigger", onPress: toggle(state, row.key, expanded) }, head)];
 		if (expanded) {
 			const rows = [];
 			for (let i0 = 0; i0 < row.parts.length; i0++) {
 				const part = row.parts[i0];
+				if (row.tool === "question") {
+					for (const entry of model.questionsOf(part)) {
+						rows.push(
+							ui.col({ key: `question:${i0}:${rows.length}`, w: "full", gap: 2 }, [
+								ui.text(entry.question, { size: 13, lineHeight: 20, color: "text-muted", wrap: true }),
+								ui.text(entry.answer || t("question.unanswered"), {
+									size: 13,
+									lineHeight: 20,
+									color: entry.answer ? "text-strong" : "text-faint",
+									wrap: true,
+									selectable: true,
+								}),
+							]),
+						);
+					}
+					continue;
+				}
 				const input = isTable(part.state) ? part.state.input : undefined;
 				const errored = isTable(part.state) && part.state.status === "error";
 				rows.push(
@@ -589,6 +679,10 @@ function create(api) {
 			return reasoningRow(view, state, row, gap);
 		} else if (kind === "tools") {
 			return toolsRow(view, state, row, gap);
+		} else if (kind === "dismissed") {
+			return ui.row({ w: "full", pt: gap, justify: "end" }, [ui.text(t("question.dismissed"), QUIET)]);
+		} else if (kind === "interrupted") {
+			return ui.row({ w: "full", pt: gap }, [ui.text(t("timeline.interrupted"), QUIET)]);
 		} else if (kind === "error") {
 			return ui.text(row.text, {
 				size: 13,
@@ -662,7 +756,7 @@ function create(api) {
 								variant: "primary",
 								size: "small",
 								onPress: async () => {
-									await api.reply(id, requestId, "once");
+									await api.reply(id, request, "once");
 								},
 							}),
 							ui.button({
@@ -670,7 +764,7 @@ function create(api) {
 								variant: "neutral",
 								size: "small",
 								onPress: async () => {
-									await api.reply(id, requestId, "always");
+									await api.reply(id, request, "always");
 								},
 							}),
 							ui.button({
@@ -678,7 +772,7 @@ function create(api) {
 								variant: "ghost",
 								size: "small",
 								onPress: async () => {
-									await api.reply(id, requestId, "reject");
+									await api.reply(id, request, "reject");
 								},
 							}),
 						]),
@@ -689,7 +783,7 @@ function create(api) {
 		return ui.col({ w: "full", gap: 8 }, cards);
 	}
 
-	function placeholder(view, titleKey, bodyKey) {
+	function placeholder(titleKey, body, action) {
 		return ui.col(
 			{
 				w: "full",
@@ -709,7 +803,7 @@ function create(api) {
 					color: "text-strong",
 					textAlign: "center",
 				}),
-				ui.text(t(bodyKey), {
+				ui.text(body, {
 					size: 13,
 					lineHeight: 19.5,
 					color: "text-muted",
@@ -718,12 +812,12 @@ function create(api) {
 					maxW: 360,
 				}),
 				ui.button({
-					text: t("missing.new"),
-					icon: "plus",
+					text: action ? action.text : t("missing.new"),
+					icon: action ? action.icon : "plus",
 					variant: "neutral",
 					size: "small",
 					onPress: async () => {
-						await api.start();
+						await (action ? action.run() : api.start());
 					},
 				}),
 			],
@@ -762,39 +856,39 @@ function create(api) {
 		return ui.row(CHIPS, chips);
 	}
 
-	function composer(view, state, info, running) {
+	function composer(view, state, info, running, width) {
 		const editor = editorFor(state);
 		const draftEmpty = model.trim(editor.Text()) === "";
 		let action;
 		if (running && draftEmpty) {
-			action = ui.iconButton({
-				key: "stop",
-				icon: "stop",
-				variant: "contrast",
-				size: "small",
-				w: 28,
-				h: 28,
-				label: t("composer.stop"),
-				help: t("composer.stop"),
-				onPress: async () => {
-					await api.stop(state.id);
+			action = ui.row(
+				SEND,
+				{
+					key: "stop",
+					label: t("composer.stop"),
+					help: t("composer.stop"),
+					onPress: async () => {
+						await api.stop(state.id);
+					},
 				},
-			});
+				[ui.icon("stop", { size: 16, color: "bg-base" })],
+			);
 		} else {
-			action = ui.iconButton({
-				key: "send",
-				icon: "arrow-up",
-				variant: "contrast",
-				size: "small",
-				w: 28,
-				h: 28,
-				label: t("composer.send"),
-				help: t("composer.send"),
-				disabled: (draftEmpty && state.paths.length === 0) || state.sending,
-				onPress: async () => {
-					await api.send(state.id);
+			const off = (draftEmpty && state.paths.length === 0) || state.sending;
+			action = ui.row(
+				SEND,
+				{
+					key: "send",
+					label: t("composer.send"),
+					help: t("composer.send"),
+					opacity: off ? 0.35 : 1,
+					disabled: off,
+					onPress: async () => {
+						await api.send(state.id);
+					},
 				},
-			});
+				[ui.icon("arrow-up", { size: 16, color: "bg-base" })],
+			);
 		}
 		const children = [];
 		const chips = attachmentsRow(view, state);
@@ -802,7 +896,7 @@ function create(api) {
 			children.push(chips);
 		}
 		// The prompt, in the session composer's box (`composer.rs` editor-pad): bare so the card is
-		// the only surface, 16 in from the start, 16 above and 8 below, Enter a line and Mod+Enter sending.
+		// the only surface, 16 in from the start, 16 above and 8 below.
 		// A follow-up reads differently while a turn is still running, as the session composer does.
 		children.push(
 			ui.field({
@@ -819,6 +913,8 @@ function create(api) {
 				pt: 16,
 				pb: 8,
 				multiline: true,
+				maxH: 240,
+				keys: ["Enter", "Shift+Enter"],
 				readOnly: state.sending,
 				onSubmit: async (ev) => {
 					await api.send(state.id, ev.text);
@@ -862,7 +958,7 @@ function create(api) {
 						await api.pickModel(state.id);
 					},
 				},
-				[modelLabel(isTable(info) ? info.model : undefined), ui.icon("chevron-down", ROW_ICON)],
+				[modelLabel(modelOf(state, info), width), ui.icon("chevron-down", ROW_ICON)],
 			),
 		];
 		// The effort's trigger, after the model's (pickers/view.rs triggers): only for a model that has efforts,
@@ -895,6 +991,8 @@ function create(api) {
 		return ui.frame(
 			CARD,
 			{
+				// `style.rs` base_composer_fill: a raised layer in dark, the page's own in light.
+				fill: theme.IsDark() ? "surface-1" : "bg-base",
 				onPress: () => {
 					editor.Focus();
 				},
@@ -907,15 +1005,28 @@ function create(api) {
 		const id = props.instance;
 		if (!id || id === "") {
 			// A narrow window's drawer, or a tab without a side chat behind it.
-			return placeholder(view, "nochat.title", "nochat.body");
+			return placeholder("nochat.title", t("nochat.body"));
 		}
 		const state = api.chatFor(id);
 		const [info, infoStatus] = api.infoFor(id);
 		if (infoStatus === "error" && !info) {
-			return placeholder(view, "missing.title", "missing.body");
+			return props.onMissing
+				? placeholder("dock.missing", t("dock.missing.body"), {
+						text: t("dock.change"),
+						icon: "folder",
+						run: props.onMissing,
+					})
+				: placeholder("missing.title", t("missing.body"));
 		}
 		const meta = model.readMeta(info) ?? state.meta;
-		const all = api.messagesFor(id)[0];
+		const all = api.messagesFor(id);
+		if (state.failed && !state.messages) {
+			return placeholder("timeline.failed", state.failed, {
+				text: t("timeline.retry"),
+				icon: "refresh",
+				run: () => api.retry(id),
+			});
+		}
 		const loaded = state.messages !== undefined && state.messages !== null;
 		const visible = model.visibleMessages(all, meta);
 
@@ -927,11 +1038,44 @@ function create(api) {
 		const running = state.sending || state.busy === true || open;
 		const rows = model.buildRows(visible.messages, running);
 		const permissions = api.permissionsFor(id);
+		const form = api.formsFor(id).find(answers.isForm);
 		const width = props.width;
 		const lang = t("tab.title");
 
 		// Timeline.
 		const body = [];
+		if (state.draft) {
+			body.push(
+				ui.text(t("dock.draft", { project: model.folderName(state.draft) }), {
+					key: "draft",
+					size: 13,
+					lineHeight: 20,
+					color: "text-muted",
+					wrap: true,
+				}),
+			);
+		}
+		if (meta && loaded && rows.length === 0 && !running) {
+			body.push(
+				ui.text(t("fork.empty"), { key: "fork", size: 13, lineHeight: 20, color: "text-muted", wrap: true }),
+			);
+		}
+		// A side chat stops at its fork: what is older belongs to the chat it came from.
+		if (loaded && state.older && !(meta && visible.messages.length < all.length)) {
+			body.push(
+				ui.row({ key: "older", w: "full", justify: "center", pb: 16 }, [
+					ui.button({
+						text: t("timeline.older"),
+						variant: "ghost",
+						size: "small",
+						disabled: state.readingOlder === true,
+						onPress: async () => {
+							await api.loadOlder(id);
+						},
+					}),
+				]),
+			);
+		}
 		if (!loaded) {
 			body.push(ui.row({ key: "loading", justify: "center", py: 16 }, [ui.loader()]));
 		}
@@ -946,7 +1090,7 @@ function create(api) {
 			"key",
 			(row) => {
 				const index = positions[row.key];
-				const size = row.kind === "tools" ? row.parts.length : typeof row.text === "string" ? row.text.length : 0;
+				const size = row.kind === "tools" ? toolsVersion(row.parts) : typeof row.text === "string" ? row.text.length : 0;
 				const seconds = row.meta ? row.meta.seconds : row.seconds ? row.seconds : 0;
 				const streaming = running && index === lastIndex;
 				const copied =
@@ -971,14 +1115,15 @@ function create(api) {
 		// Between the question and the first streamed part, the timeline's own "Thinking" line.
 		const last = rows[rows.length - 1];
 		const waiting =
-			running &&
+			(running || form) &&
 			(last === undefined ||
 				last.kind === "user" ||
-				(last.kind !== "reasoning" && !(last.kind === "tools" && last.active)));
+				// Words on their way speak for themselves.
+				(!(last.kind === "text" && open) && last.kind !== "reasoning" && !(last.kind === "tools" && last.active)));
 		if (waiting) {
 			body.push(
-				ui.row({ key: "waiting", pt: last ? GAP_S : 0 }, [
-					ui.shimmer(t("timeline.thinking"), { size: 13, lineHeight: 16, color: "text-muted" }),
+				ui.row({ key: "waiting", pt: last ? (last.kind === "user" ? GAP_PROMPT : GAP_S) : 0 }, [
+					ui.shimmer(t(form ? "question.waiting" : "timeline.thinking"), { size: 13, lineHeight: 16, color: "text-muted" }),
 				]),
 			);
 		}
@@ -988,7 +1133,9 @@ function create(api) {
 		if (cards) {
 			dock.push(cards);
 		}
-		dock.push(composer(view, state, info, running));
+		// The agent waits for these answers, so they take the composer's place until they are given.
+		const card = form ? questions.card(state, form) : undefined;
+		dock.push(card ?? composer(view, state, info, running, width));
 		const children = [ui.col(SCROLL, [ui.col(CONTENT, body)]), ui.col(DOCK, dock)];
 		return ui.col(ROOT, children);
 	};

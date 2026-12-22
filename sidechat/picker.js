@@ -198,24 +198,37 @@ function create(deps) {
 		return [out, true];
 	}
 
-	// Each server's catalog is read once; a catalog change clears every cache.
-	let variantsByServer = {};
+	// Each server's catalog is read once, and again after a change; what a render shows stays until the new one lands.
+	const variantsByServer = {};
+	const stale = {};
+	let rereading = false;
 	models.Changed.Connect(() => {
-		variantsByServer = {};
+		for (const key of Object.keys(variantsByServer)) {
+			stale[key] = true;
+		}
+		// The app announces several changes together.
+		if (!rereading) {
+			rereading = true;
+			task.delay(0.5, async () => {
+				rereading = false;
+				await variantsFor();
+			});
+		}
 	});
 	// Reads the catalog once per server. Async: only handlers and tasks call it, never a render.
 	async function variantsFor() {
 		const key = servers.Current() ?? "local";
 		const cached = variantsByServer[key];
-		if (cached) {
+		if (cached && !stale[key]) {
 			return cached;
 		}
 		const [read, ok] = await readVariants();
 		if (ok && read) {
+			delete stale[key];
 			variantsByServer[key] = read;
 			return read;
 		}
-		return {};
+		return cached ?? {};
 	}
 	// What a render may read: the cache, empty until the first read lands.
 	function cachedVariants() {
@@ -321,11 +334,27 @@ function create(deps) {
 		if (variant !== "") {
 			body.variant = variant;
 		}
-		const response = await server.RequestAsync(
-			"POST",
-			"/api/session/" + server.EncodeUri(chatId) + "/model",
-			{ model: body },
-		);
+		const chat = deps.chatFor(chatId);
+		if (chat.draft) {
+			// A new session has no id to switch yet: it starts with this model.
+			chat.info.model = body;
+			closeFlyout();
+			dialog.Close();
+			dismiss();
+			changed.Fire();
+			return;
+		}
+		let response;
+		try {
+			response = await server.RequestAsync(
+				"POST",
+				"/api/session/" + server.EncodeUri(chatId) + "/model",
+				{ model: body },
+				{ server: chat.server },
+			);
+		} catch (e) {
+			response = { ok: false, error: String((e && e.message) || e) };
+		}
 		state.applying = false;
 		if (!response.ok) {
 			let reason = response.error;
@@ -336,7 +365,7 @@ function create(deps) {
 			changed.Fire();
 			return;
 		}
-		deps.chatFor(chatId).infoVersion += 1;
+		chat.infoVersion += 1;
 		changed.Fire();
 		closeFlyout();
 		dialog.Close();

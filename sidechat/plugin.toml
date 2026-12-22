@@ -1,0 +1,10 @@
+id = "sidechat"
+name = "Side chat"
+version = "0.5.1"
+contract = "1.22"
+description = "Work in two projects at once: a second chat in its own column with any project and session, plus side chats that fork the thread you are in."
+# Rune 1.1.1 default-denies privileged host capabilities. Side chat's only privileged use is
+# Server.RequestAsync with POST/PATCH (fork, new session, prompt, model, interrupt, permission and question replies, rename and archive),
+# which needs server-write. Read-only GETs, Server.Resource/OnEvent, Servers.Current, Models, Sessions
+# (including SetOwner), System.CopyText, Workspace.PickFileAsync/PickDirectoryAsync, Store, Layout, Menu, Popover, Dialog, Toast, App and I18n need none.
+capabilities = ["server-write"]

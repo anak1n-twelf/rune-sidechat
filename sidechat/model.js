@@ -176,6 +176,54 @@ function visibleMessages(all, meta) {
 }
 M.visibleMessages = visibleMessages;
 
+// A session's folder and when it last changed, from the server's session info.
+function directoryOf(info) {
+	return isTable(info) && isTable(info.location) && typeof info.location.directory === "string" ? info.location.directory : "";
+}
+M.directoryOf = directoryOf;
+
+function updatedAt(info) {
+	const time = isTable(info.time) ? info.time : {};
+	return time.updated ?? time.created ?? 0;
+}
+M.updatedAt = updatedAt;
+
+// A folder's own name: the last part of its path.
+function folderName(directory) {
+	const match = /([^\\/]+)[\\/]*$/.exec(directory ?? "");
+	return match ? match[1] : (directory ?? "");
+}
+M.folderName = folderName;
+
+/**
+ * The sessions a reader can open, by folder: the folder used last first, and in each the newest first. Subagents
+ * and side chats stay out; `query` (lower case) keeps the sessions whose title or folder contains it.
+ * Returns [{ directory, name, sessions, updated }].
+ */
+function groupByFolder(list, query) {
+	const groups = new Map();
+	for (const info of list) {
+		const directory = directoryOf(info);
+		if (typeof info.id !== "string" || directory === "" || info.parentID || readMeta(info)) {
+			continue;
+		}
+		const name = folderName(directory);
+		if (query && !String(info.title ?? "").toLowerCase().includes(query) && !name.toLowerCase().includes(query)) {
+			continue;
+		}
+		const group = groups.get(directory) ?? { directory, name, sessions: [], updated: 0 };
+		group.sessions.push(info);
+		group.updated = Math.max(group.updated, updatedAt(info));
+		groups.set(directory, group);
+	}
+	const out = [...groups.values()];
+	for (const group of out) {
+		group.sessions.sort((a, b) => updatedAt(b) - updatedAt(a));
+	}
+	return out.sort((a, b) => b.updated - a.updated);
+}
+M.groupByFolder = groupByFolder;
+
 // The first thing the user asked in the side chat, if anything yet.
 function firstQuestion(messages) {
 	for (const message of messages) {
@@ -231,6 +279,9 @@ M.exploreUnit = exploreUnit;
 // explore, run, edit or other.
 function toolKind(name) {
 	const label = toolLabel(name).toLowerCase();
+	if (label === "question") {
+		return "question";
+	}
 	for (const word of RUN) {
 		if (startsWith(label, word)) {
 			return "run";
@@ -361,6 +412,14 @@ function buildRows(messages, running) {
 					}
 				} else if (part.type === "tool") {
 					const kindOfTool = toolKind(part.name ?? "");
+					// Questions still waiting have their own card, in the composer's place.
+					if (kindOfTool === "question" && toolActive(part)) {
+						continue;
+					}
+					if (kindOfTool === "question" && dismissed(part)) {
+						push({ kind: "dismissed", key, gap: "m" });
+						continue;
+					}
 					const previous = turnRows[turnRows.length - 1];
 					if (previous && previous.kind === "tools" && previous.tool === kindOfTool) {
 						previous.parts.push(part);
@@ -372,7 +431,9 @@ function buildRows(messages, running) {
 					push({ kind: "text", key, text: part.text, gap: "m" });
 				}
 			}
-			if (isTable(message.error)) {
+			if (isTable(message.error) && message.error.type === "aborted") {
+				push({ kind: "interrupted", key: `${message.id}:error`, gap: "m" });
+			} else if (isTable(message.error)) {
 				push({ kind: "error", key: `${message.id}:error`, text: message.error.message ?? "", gap: "m" });
 			}
 		} else if (kind === "shell") {
@@ -414,6 +475,24 @@ function exploreCounts(parts) {
 	return out;
 }
 M.exploreCounts = exploreCounts;
+
+// Questions the user closed without answering.
+function dismissed(part) {
+	const state = isTable(part.state) ? part.state : {};
+	return state.status === "error" && isTable(state.error) && state.error.type === "aborted";
+}
+
+// The questions a question tool asked and what was answered: [{ question, answer }].
+function questionsOf(part) {
+	const state = isTable(part.state) ? part.state : {};
+	const asked = isTable(state.input) && Array.isArray(state.input.questions) ? state.input.questions : [];
+	const given = isTable(state.metadata) && Array.isArray(state.metadata.answers) ? state.metadata.answers : [];
+	return asked.map((entry, index) => ({
+		question: String((entry && entry.question) ?? ""),
+		answer: Array.isArray(given[index]) ? given[index].join(", ") : "",
+	}));
+}
+M.questionsOf = questionsOf;
 
 const HINT_KEYS = ["description", "filePath", "path", "command", "pattern", "query", "url", "file"];
 const PATH_KEYS = { filePath: true, path: true, file: true };
