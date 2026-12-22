@@ -118,7 +118,13 @@ module.exports = plugin.defineWindow((ctx) => {
 
 	// One request; returns [the decoded answer's payload, undefined], or [undefined, why it failed].
 	async function request(method, path, body) {
-		const response = await server.RequestAsync(method, path, body);
+		let response;
+		try {
+			response = await server.RequestAsync(method, path, body);
+		} catch (e) {
+			// The host throws instead of answering when the plugin lacks a capability.
+			return [undefined, String((e && e.message) || e)];
+		}
 		if (!response.ok) {
 			let reason = response.error;
 			if (!reason || reason === "") {
@@ -493,19 +499,15 @@ module.exports = plugin.defineWindow((ctx) => {
 		changed.Fire();
 	}
 
-	// The composer's model picker: the app's Select model dialog, drawn by the plugin (search, provider sections,
-	// the session's model checked, and its efforts on a second step). `session.switchModel` does the switch.
+	// The composer's model and effort pickers, in the app's own menus.
 	const modelPicker = picker.create({
 		ctx,
 		t,
 		changed,
 		chatFor,
 		infoFor,
+		request,
 	});
-	modelPicker.mount();
-	async function pickModel(id) {
-		await modelPicker.open(id);
-	}
 
 	/*
 		Forks the routed session into a side chat: the fork carries the whole conversation as context, opens beside
@@ -747,7 +749,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		attach,
 		detach,
 		pickAgent,
-		pickModel,
+		pickModel: modelPicker.open,
 		pickEffort: modelPicker.openEffort,
 		variantsFor: modelPicker.variants,
 	});
@@ -845,8 +847,8 @@ module.exports = plugin.defineWindow((ctx) => {
 	ctx.AddMenuItem({
 		menu: "session.panel",
 		id: "new",
-		// Last in the + / New tab list, after the app's own panels and the other plugins.
-		order: 90,
+		// After the app's Browser (15) and Terminal (20).
+		order: 25,
 		title: t("menu.title"),
 		icon: "comment",
 		keybind: `${ctx.id}.new`,
