@@ -1,6 +1,6 @@
 id = "sidechat"
 name = "Side chat"
-version = "0.5.1"
+version = "0.5.2"
 contract = "1.22"
 description = "Work in two projects at once: a second chat in its own column with any project and session, plus side chats that fork the thread you are in."
 # Rune 1.1.1 default-denies privileged host capabilities. Side chat's only privileged use is

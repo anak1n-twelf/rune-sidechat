@@ -336,6 +336,7 @@ function create(api) {
 		const slot = `${state.id}/${field}`;
 		const press = (presses[slot] ?? 0) + 1;
 		presses[slot] = press;
+		state.viewRev = (state.viewRev ?? 0) + 1;
 		api.changed.Fire();
 		task.delay(COPIED_SECONDS, () => {
 			if (presses[slot] !== press) {
@@ -346,6 +347,7 @@ function create(api) {
 			} else {
 				state.copied.answer = undefined;
 			}
+			state.viewRev = (state.viewRev ?? 0) + 1;
 			api.changed.Fire();
 		});
 	}
@@ -495,6 +497,7 @@ function create(api) {
 	function toggle(state, key, expanded) {
 		return () => {
 			state.expanded[key] = !expanded;
+			state.viewRev = (state.viewRev ?? 0) + 1;
 			api.changed.Fire();
 		};
 	}
@@ -1001,6 +1004,84 @@ function create(api) {
 		);
 	}
 
+	// The timeline projection (visible messages, rows, positions, sizes) changes only when the messages, the
+	// fork metadata or the running flag change. Cached on the chat state so a redraw for anything else (a copy
+	// mark, a permission, streaming in another chat) does not re-project the whole history.
+	function projectionFor(state, all, meta, running) {
+		const rev = state.messagesRev;
+		const metaKey = meta
+			? `${meta.parent}|${meta.after ?? ""}|${meta.created}|${meta.asked ?? ""}`
+			: "";
+		const cached = state.projection;
+		if (
+			rev !== undefined &&
+			cached &&
+			cached.rev === rev &&
+			cached.all === all &&
+			cached.metaKey === metaKey &&
+			cached.running === running
+		) {
+			return cached;
+		}
+		const visible = model.visibleMessages(all, meta);
+		const rows = model.buildRows(visible.messages, running);
+		const positions = {};
+		const sizes = new Array(rows.length);
+		for (let i = 0; i < rows.length; i++) {
+			const row = rows[i];
+			positions[row.key] = i;
+			sizes[i] = row.kind === "tools" ? toolsVersion(row.parts) : typeof row.text === "string" ? row.text.length : 0;
+		}
+		const projection = {
+			rev: rev,
+			all: all,
+			metaKey: metaKey,
+			running: running,
+			visible: visible,
+			rows: rows,
+			positions: positions,
+			sizes: sizes,
+			versions: undefined,
+		};
+		if (rev !== undefined) {
+			state.projection = projection;
+		}
+		return projection;
+	}
+
+	// The per-row version strings ui.each compares. Built once per projection and view state, not on every redraw.
+	function versionsFor(state, projection, running, widthBucket, lang) {
+		const viewRev = state.viewRev ?? 0;
+		const cached = projection.versions;
+		if (
+			cached &&
+			cached.viewRev === viewRev &&
+			cached.running === running &&
+			cached.widthBucket === widthBucket &&
+			cached.lang === lang
+		) {
+			return cached.list;
+		}
+		const rows = projection.rows;
+		const lastIndex = rows.length - 1;
+		const list = new Array(rows.length);
+		for (let i = 0; i < rows.length; i++) {
+			const row = rows[i];
+			const seconds = row.meta ? row.meta.seconds : row.seconds ? row.seconds : 0;
+			const streaming = running && i === lastIndex;
+			const copied =
+				row.kind === "user"
+					? state.copied.question === row.text
+					: row.kind === "text"
+						? state.copied.answer === row.text
+						: false;
+			const at = row.moment && typeof row.moment.created === "number" ? row.moment.created : 0;
+			list[i] = `${projection.sizes[i]}|${row.active}|${seconds}|${at}|${state.expanded[row.key]}|${streaming}|${copied}|${widthBucket}|${lang}`;
+		}
+		projection.versions = { viewRev, running, widthBucket, lang, list };
+		return list;
+	}
+
 	return function (view, props) {
 		const id = props.instance;
 		if (!id || id === "") {
@@ -1028,7 +1109,6 @@ function create(api) {
 			});
 		}
 		const loaded = state.messages !== undefined && state.messages !== null;
-		const visible = model.visibleMessages(all, meta);
 
 		const open = lastAssistantOpen(all);
 		// An end event can be missed: once the newest reply completed and none is due, the turn is over.
@@ -1036,7 +1116,9 @@ function create(api) {
 			state.busy = false;
 		}
 		const running = state.sending || state.busy === true || open;
-		const rows = model.buildRows(visible.messages, running);
+		const projection = projectionFor(state, all, meta, running);
+		const visible = projection.visible;
+		const rows = projection.rows;
 		const permissions = api.permissionsFor(id);
 		const form = api.formsFor(id).find(answers.isForm);
 		const width = props.width;
@@ -1080,28 +1162,13 @@ function create(api) {
 			body.push(ui.row({ key: "loading", justify: "center", py: 16 }, [ui.loader()]));
 		}
 		// Positions by key, 0-based: ui.each's own index base is not relied on.
-		const positions = {};
-		for (let i0 = 0; i0 < rows.length; i0++) {
-			positions[rows[i0].key] = i0;
-		}
+		const positions = projection.positions;
 		const lastIndex = rows.length - 1;
+		const versions = versionsFor(state, projection, running, Math.floor(width / 40), lang);
 		const built = ui.each(
 			rows,
 			"key",
-			(row) => {
-				const index = positions[row.key];
-				const size = row.kind === "tools" ? toolsVersion(row.parts) : typeof row.text === "string" ? row.text.length : 0;
-				const seconds = row.meta ? row.meta.seconds : row.seconds ? row.seconds : 0;
-				const streaming = running && index === lastIndex;
-				const copied =
-					row.kind === "user"
-						? state.copied.question === row.text
-						: row.kind === "text"
-							? state.copied.answer === row.text
-							: false;
-				const at = row.moment && typeof row.moment.created === "number" ? row.moment.created : 0;
-				return `${size}|${row.active}|${seconds}|${at}|${state.expanded[row.key]}|${streaming}|${copied}|${Math.floor(width / 40)}|${lang}`;
-			},
+			(row) => versions[positions[row.key]],
 			(row) => {
 				const index = positions[row.key];
 				const streaming = running && index === lastIndex && row.kind === "text";

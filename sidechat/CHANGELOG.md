@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 - 2026-12-28
+
+### Changed
+
+- The second chat does less work when it redraws: the timeline and the session list are built again only when they change.
+
 ## 0.5.1 - 2026-12-22
 
 - **Clearer menu names.** The side panel's + menu and the session menus now say what each action does: "Fork side chat"

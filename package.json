@@ -1,6 +1,6 @@
 {
   "name": "rune-sidechat",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Two projects, two chats, one window: a second chat column with any project and session, plus side chats that fork the thread you are in.",
   "license": "MIT",
   "repository": {

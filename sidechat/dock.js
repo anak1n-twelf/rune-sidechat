@@ -118,6 +118,7 @@ function create(api) {
 	// The list is on show over a chat that stays picked.
 	let picking = false;
 	const expanded = {};
+	let expandedRev = 0;
 	const search = ctx.CreateEditor("");
 	let query = "";
 	search.Changed.Connect((text) => {
@@ -373,12 +374,58 @@ function create(api) {
 		return ui.row(HEADER, children);
 	}
 
+	// The grouped list depends only on the session list and the query; a redraw for anything else reuses it.
+	let groupedCache = { all: undefined, query: undefined, groups: [] };
+	function groupsFor(all, query) {
+		if (groupedCache.all === all && groupedCache.query === query) {
+			return groupedCache.groups;
+		}
+		const groups = model.groupByFolder(all, query);
+		groupedCache = { all: all, query: query, groups: groups };
+		return groups;
+	}
+
+	function listVersion() {
+		const server = api.serverKey();
+		const [all, status] = api.sessionsList(server);
+		const groups = groupsFor(all, query);
+		const main = sessions.Routed();
+		const current = now().id;
+		const live = [];
+		for (const group of groups) {
+			const whole = expanded[group.directory] === true || query !== "";
+			const shown = whole ? group.sessions : group.sessions.slice(0, SHORT);
+			for (const info of shown) {
+				const session = sessions.Get(info.id, server);
+				live.push(info.id + ":" + (session && session.busy ? 1 : 0) + ":" + model.updatedAt(info));
+			}
+		}
+		let locale = "";
+		try {
+			locale = i18n && typeof i18n.Locale === "function" ? i18n.Locale().id : "";
+		} catch (e) {
+			locale = "";
+		}
+		return [
+			api.listVersion ? api.listVersion() : "",
+			server,
+			status,
+			query,
+			expandedRev,
+			current ?? "",
+			main ? main.id : "",
+			locale,
+			Math.floor(Date.now() / 60000),
+			live.join(","),
+		].join("|");
+	}
+
 	function list() {
 		const server = api.serverKey();
 		const [all, status] = api.sessionsList(server);
 		const main = sessions.Routed();
 		const current = now().id;
-		const groups = model.groupByFolder(all, query);
+		const groups = groupsFor(all, query);
 		const rows = [];
 		for (const group of groups) {
 			const whole = expanded[group.directory] === true || query !== "";
@@ -426,6 +473,7 @@ function create(api) {
 							role: "button",
 							onPress: () => {
 								expanded[group.directory] = true;
+								expandedRev += 1;
 								changed.Fire();
 							},
 						},
@@ -540,7 +588,9 @@ function create(api) {
 			const id = chatId();
 			const body =
 				picking || !id
-					? list()
+					? view && typeof view.Memo === "function"
+						? view.Memo("sidechat-dock-list", listVersion(), list)
+						: list()
 					: ui.col({ key: `sidechat-dock:${id}`, w: "full", grow: 1, minH: 0 }, [
 							api.render(view, {
 								instance: id,

@@ -130,7 +130,7 @@ function created(message) {
 /**
  * Splits a forked session's messages (oldest first) into the inherited history and the side conversation. The
  * boundary is matched by id; when it is outside the loaded window (a long parent), messages made after the fork show.
- * Returns { messages, inherited } where inherited is undefined when the boundary is not in the loaded window.
+ * Returns { messages }: the side conversation's shown messages.
  */
 function visibleMessages(all, meta) {
 	const out = [];
@@ -140,7 +140,7 @@ function visibleMessages(all, meta) {
 				out.push(message);
 			}
 		}
-		return { messages: out, inherited: 0 };
+		return { messages: out };
 	}
 	// 1-based position of the boundary, 0 when not found (as the Luau).
 	let boundary = 0;
@@ -166,13 +166,7 @@ function visibleMessages(all, meta) {
 			out.push(message);
 		}
 	}
-	let inherited = 0;
-	if (boundary > 0) {
-		inherited = boundary;
-	} else if (meta.after) {
-		inherited = undefined;
-	}
-	return { messages: out, inherited };
+	return { messages: out };
 }
 M.visibleMessages = visibleMessages;
 
@@ -224,16 +218,6 @@ function groupByFolder(list, query) {
 }
 M.groupByFolder = groupByFolder;
 
-// The first thing the user asked in the side chat, if anything yet.
-function firstQuestion(messages) {
-	for (const message of messages) {
-		if (message.type === "user") {
-			return message.text ?? "";
-		}
-	}
-	return "";
-}
-M.firstQuestion = firstQuestion;
 
 // A tool call's short label: its name without an MCP server prefix.
 function toolLabel(name) {
@@ -448,13 +432,6 @@ function buildRows(messages, running) {
 	}
 	closeTurn(running);
 
-	// The first row of a turn sits further from the question than the rows inside it, as in the main timeline.
-	for (let index = 0; index < rows.length; index++) {
-		const row = rows[index];
-		if (row.kind === "user" || index === 0 || rows[index - 1].kind === "user") {
-			row.gap = "l";
-		}
-	}
 	return rows;
 }
 M.buildRows = buildRows;

@@ -44,33 +44,9 @@ module.exports = plugin.defineWindow((ctx) => {
 	const toast = ctx.GetService("Toast");
 	const store = ctx.GetService("Store");
 
-	// The composer pill a reader put away, per thread: how many side chats it had then. It comes back
-	// once the thread gets another one, or with "Show side chats".
-	const hiddenPills = store.Value("hiddenPills", {});
-	function pillHidden(sessionId, count) {
-		const all = hiddenPills.Get();
-		const at = isTable(all) ? all[sessionId] : undefined;
-		return typeof at === "number" && count <= at;
-	}
-	function setPillHidden(sessionId, count) {
-		const all = hiddenPills.Get();
-		const nextValue = {};
-		if (isTable(all)) {
-			for (const [key, value] of Object.entries(all)) {
-				nextValue[key] = value;
-			}
-		}
-		if (count === undefined || count === null) {
-			delete nextValue[sessionId];
-		} else {
-			nextValue[sessionId] = count;
-		}
-		hiddenPills.Set(nextValue);
-	}
 	const contractMatch = /^(\d+)\.(\d+)/.exec(String(ctx.contract ?? ""));
 	const cmajor = contractMatch ? Number(contractMatch[1]) : NaN;
 	const cminor = contractMatch ? Number(contractMatch[2]) || 0 : 0;
-	const canDismissPill = cmajor === 1 && cminor >= 16;
 	// System:PickFileAsync arrived in 1.15; before it, Add takes a path typed into a popover. Probed too: a host
 	// may report the contract without the method.
 	const workspace = ctx.GetService("Workspace");
@@ -144,9 +120,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
 	// A menu contribution a host may reject must not stop the rest of the plugin from loading.
 	function addMenuItem(spec) {
-		if (typeof ctx.AddMenuItem !== "function") {
-			return;
-		}
 		try {
 			ctx.AddMenuItem(spec);
 		} catch (e) {
@@ -200,6 +173,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			scheduled: false,
 			info: undefined,
 			messages: undefined,
+			messagesRev: 0,
 			meta: undefined,
 			editor: undefined,
 			expanded: {},
@@ -339,6 +313,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		state.failed = undefined;
 		state.messages = list;
+		state.messagesRev += 1;
 		state.older = cursor ?? undefined;
 		settle(state);
 		if (state.again) {
@@ -370,6 +345,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			return;
 		}
 		state.messages = merged;
+		state.messagesRev += 1;
 		settle(state);
 		if (state.again) {
 			tailSoon(state);
@@ -412,6 +388,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		} else if (state.messages) {
 			const found = oldestFirst(json);
 			state.messages = feed.prepend(state.messages, found);
+			state.messagesRev += 1;
 			state.older = found.length === PAGE && isTable(json.cursor) ? (json.cursor.next ?? undefined) : undefined;
 		}
 		changed.Fire();
@@ -484,11 +461,6 @@ module.exports = plugin.defineWindow((ctx) => {
 		return out;
 	}
 
-	function sideChatsOf(parentId) {
-		const archived = server.Resource(ARCHIVED, listVersion);
-		const active = server.Resource(ACTIVE, listVersion);
-		return collectSideChats(parentId, archived.json, active.json);
-	}
 
 	// Actions -------------------------------------------------------------------------------------------------
 
@@ -1107,6 +1079,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		const next = feed.apply(state.messages, event, Date.now());
 		if (next === feed.DRAW) {
+			state.messagesRev += 1;
 			// A read on its way was taken before this; one more settles it. A stream's words settle themselves.
 			if (state.reading && !event.type.endsWith(".delta")) {
 				state.again = true;
@@ -1116,6 +1089,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			tailSoon(state);
 		} else if (next === feed.RELOAD) {
 			state.messages = undefined;
+			state.messagesRev += 1;
 			drawSoon();
 		}
 	});
@@ -1214,6 +1188,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		infoFor,
 		serverKey,
 		sessionsList,
+		listVersion: () => listVersion,
 		refreshList: () => {
 			listVersion += 1;
 		},
@@ -1315,10 +1290,6 @@ module.exports = plugin.defineWindow((ctx) => {
 		bind: "mod+alt+shift+s",
 		requiresSession: true,
 		run: async () => {
-			const routed = sessions.Routed();
-			if (routed) {
-				setPillHidden(routed.id, undefined);
-			}
 			await showAll();
 		},
 	});
@@ -1459,58 +1430,6 @@ module.exports = plugin.defineWindow((ctx) => {
 		},
 	});
 
-	// Above the composer of a thread that has side chats: their list, to bring a closed tab back, and a new one.
-	const pillSpec = {
-		id: "chats",
-		show: (props) => {
-			const found = sideChatsOf(props.sessionId);
-			if (found.length === 0 || pillHidden(props.sessionId, found.length)) {
-				return undefined;
-			}
-			const rows = [];
-			for (const entry of found) {
-				const info = entry.info;
-				const meta = model.readMeta(info);
-				const forkId = info.id;
-				rows.push({
-					id: forkId,
-					label: meta && meta.asked ? model.preview(meta.asked, 40) : model.preview(info.title, 40),
-					icon: "comment",
-					run: () => {
-						openChat(props.sessionId, forkId);
-					},
-				});
-			}
-			rows.push({
-				id: "new",
-				label: t("pill.new"),
-				icon: "plus",
-				run: () => {
-					task.spawn(() => start());
-				},
-			});
-			// Hosts without the capsule's close button (contract < 1.16) put it away from the menu.
-			if (!canDismissPill) {
-				const count = found.length;
-				rows.push({
-					id: "hide",
-					label: t("pill.hide"),
-					icon: "close",
-					run: () => {
-						setPillHidden(props.sessionId, count);
-					},
-				});
-			}
-			return { label: t("pill.label", { count: found.length }), icon: "comment", rows };
-		},
-	};
-	if (canDismissPill) {
-		pillSpec.dismiss = (props) => {
-			setPillHidden(props.sessionId, sideChatsOf(props.sessionId).length);
-		};
-	}
-	void pillSpec;
-	// ctx.AddComposerPill(pillSpec)  -- disabled on purpose: side chats stay in Tasks / + menu, no composer chip
 
 	// Labels come from the catalog: redraw memoized rows when the language changes.
 	i18n.Changed.Connect(() => {
