@@ -78,6 +78,7 @@ const walk = (dir, base = dir) => {
 };
 const pluginFiles = walk(path.join(root, "sidechat"));
 for (const rel of pluginFiles) {
+  if (rel.startsWith("test/")) continue; // tests stay in the repository, not in the package
   if (!listed("sidechat/" + rel)) fail("sidechat/" + rel + " is not covered by package.json files");
 }
 

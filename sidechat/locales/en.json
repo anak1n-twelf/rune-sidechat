@@ -56,6 +56,7 @@
   "unit.tool.one": "{{count}} tool",
   "unit.tool.other": "{{count}} tools",
   "tool.error": "Failed",
+  "timeline.more": "and {{count}} more",
   "meta.seconds": "{{seconds}}s",
   "meta.speed": "{{speed}} tok/s",
   "approval.title": "Needs your approval",

@@ -618,17 +618,20 @@ function create(api) {
 		return ui.col({ w: "full", pt: gap }, children);
 	}
 
+	// A script's calls shown before "and N more".
+	const SCRIPT_ROWS = 8;
+
 	function toolsRow(view, state, row, gap) {
 		// What was asked and answered shows until it is folded, as on the session page.
 		const expanded = state.expanded[row.key] ?? row.tool === "question";
-		const verb = t(`timeline.${row.tool}.${row.active ? "active" : "done"}`);
-		const summary = toolSummary(row);
-		let failed = false;
-		for (const part of row.parts) {
-			if (isTable(part.state) && part.state.status === "error") {
-				failed = true;
-			}
-		}
+		const { parts, groups, failed } = model.toolWork(row);
+		const tense = row.active ? "active" : "done";
+		// A script reads as what it did: "Explored 2 files · Edited 1 file". While the row works it keeps its plain line.
+		const lines = groups && !row.active ? groups : [row];
+		const verb = t(`timeline.${lines[0].tool}.${tense}`);
+		const summary = lines
+			.map((line, index) => (index === 0 ? "" : `${t(`timeline.${line.tool}.${tense}`)} `) + toolSummary(line))
+			.join(" · ");
 		const head = [row.active ? ui.shimmer(verb, ROW_LABEL) : ui.text(verb, ROW_LABEL), ui.text(summary, ROW_HINT)];
 		if (failed) {
 			head.push(ui.text(t("tool.error"), { size: 12, lineHeight: 16, color: "status-danger" }));
@@ -637,8 +640,11 @@ function create(api) {
 		const children = [ui.row(TRIGGER, { key: "trigger", onPress: toggle(state, row.key, expanded) }, head)];
 		if (expanded) {
 			const rows = [];
-			for (let i0 = 0; i0 < row.parts.length; i0++) {
-				const part = row.parts[i0];
+			const allKey = `${row.key}:all`;
+			const cut = groups && parts.length > SCRIPT_ROWS + 1 && state.expanded[allKey] !== true;
+			const shown = cut ? parts.slice(0, SCRIPT_ROWS) : parts;
+			for (let i0 = 0; i0 < shown.length; i0++) {
+				const part = shown[i0];
 				if (row.tool === "question") {
 					for (const entry of model.questionsOf(part)) {
 						rows.push(
@@ -664,6 +670,13 @@ function create(api) {
 							color: errored ? "status-danger" : "text-base",
 						}),
 						ui.text(model.toolHint(input), ROW_HINT),
+					]),
+				);
+			}
+			if (cut) {
+				rows.push(
+					ui.row(DETAIL_ROW, { key: "more", cursor: "pointer", onPress: toggle(state, allKey, false) }, [
+						ui.text(t("timeline.more", { count: parts.length - SCRIPT_ROWS }), ROW_HINT),
 					]),
 				);
 			}
@@ -1076,7 +1089,7 @@ function create(api) {
 						? state.copied.answer === row.text
 						: false;
 			const at = row.moment && typeof row.moment.created === "number" ? row.moment.created : 0;
-			list[i] = `${projection.sizes[i]}|${row.active}|${seconds}|${at}|${state.expanded[row.key]}|${streaming}|${copied}|${widthBucket}|${lang}`;
+			list[i] = `${projection.sizes[i]}|${row.active}|${seconds}|${at}|${state.expanded[row.key]}|${state.expanded[`${row.key}:all`]}|${streaming}|${copied}|${widthBucket}|${lang}`;
 		}
 		projection.versions = { viewRev, running, widthBucket, lang, list };
 		return list;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3 - 2026-12-31
+
+- **Scripts say what they did.** A finished script reads as its calls ("Explored 2 files · Edited 1 file") instead of
+  "Ran 1 command", and opens into the list, with the ones that failed in red.
+
 ## 0.5.2 - 2026-12-28
 
 ### Changed

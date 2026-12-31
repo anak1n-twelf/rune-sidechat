@@ -453,6 +453,56 @@ function exploreCounts(parts) {
 }
 M.exploreCounts = exploreCounts;
 
+// The calls an `execute` script made, shaped like tool parts. OpenCode lists them in its metadata once it ends;
+// undefined for any other tool and for a script that still runs, went to the background or called nothing. Its `search`
+// only looks up which tools exist, so it is left out.
+function scriptCalls(part) {
+	const state = isTable(part.state) ? part.state : {};
+	if (toolLabel(part.name ?? "") !== "execute" || toolActive(part) || !isTable(state.metadata)) {
+		return undefined;
+	}
+	const list = Array.isArray(state.metadata.toolCalls) ? state.metadata.toolCalls : [];
+	const calls = list
+		.filter((call) => isTable(call) && typeof call.tool === "string" && call.tool !== "search")
+		.map((call) => ({ type: "tool", name: call.tool, state: { status: call.status, input: call.input } }));
+	return calls.length > 0 ? calls : undefined;
+}
+M.scriptCalls = scriptCalls;
+
+// What a row of tools did, with each script opened into its calls: { parts, groups, failed }. `groups` is
+// [{ tool, parts }] by kind, in the order they first appear, and undefined when the row holds no such script.
+function toolWork(row) {
+	const parts = [];
+	let scripts = false;
+	let failed = false;
+	for (const part of row.parts) {
+		const calls = scriptCalls(part);
+		const state = isTable(part.state) ? part.state : {};
+		failed = failed || state.status === "error" || (calls !== undefined && state.metadata.error === true);
+		scripts = scripts || calls !== undefined;
+		for (const call of calls ?? [part]) {
+			failed = failed || (isTable(call.state) && call.state.status === "error");
+			parts.push(call);
+		}
+	}
+	if (!scripts) {
+		return { parts, groups: undefined, failed };
+	}
+	const groups = [];
+	for (const part of parts) {
+		const kind = toolKind(part.name ?? "");
+		const tool = kind === "question" ? "other" : kind;
+		const known = groups.find((group) => group.tool === tool);
+		if (known) {
+			known.parts.push(part);
+		} else {
+			groups.push({ tool, parts: [part] });
+		}
+	}
+	return { parts, groups, failed };
+}
+M.toolWork = toolWork;
+
 // Questions the user closed without answering.
 function dismissed(part) {
 	const state = isTable(part.state) ? part.state : {};
